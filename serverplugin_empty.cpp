@@ -11,7 +11,10 @@
 #include "eiface.h"
 #include "tier0/icommandline.h"
 
-#include "sourcehook/sourcehook_impl.h"
+#include "sourcehook_impl.h"
+
+#include <cstdio>
+#include <cstring>
 
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -107,15 +110,93 @@ float GetTickInterval()
 
 IServerGameDLL *gamedll = NULL;
 
+static const char *ServerBinaryPath(const char *gameDir, char *path, size_t pathLen)
+{
+#ifdef _WIN32
+	_snprintf(path, pathLen, "%s\\bin\\server.dll", gameDir);
+#else
+	snprintf(path, pathLen, "%s/bin/server_srv.so", gameDir);
+#endif
+	path[pathLen - 1] = '\0';
+	return path;
+}
+
+static const char *ReadServerGameDllSymbol(const char *path, char *storage, size_t storageLen)
+{
+	const char needle[] = "ServerGameDLL";
+	const size_t needleLen = sizeof(needle) - 1;
+	FILE *file = fopen(path, "rb");
+	if (!file)
+		return NULL;
+
+	size_t matched = 0;
+	int digitCount = 0;
+	char digits[3];
+	bool found = false;
+	int next;
+
+	while ((next = fgetc(file)) != EOF)
+	{
+		unsigned char ch = (unsigned char)next;
+		if (matched < needleLen)
+		{
+			if (ch == (unsigned char)needle[matched])
+				++matched;
+			else
+				matched = (ch == (unsigned char)needle[0]) ? 1 : 0;
+			continue;
+		}
+
+		if (digitCount < 3 && ch >= '0' && ch <= '9')
+		{
+			digits[digitCount++] = (char)ch;
+			if (digitCount == 3)
+			{
+				found = true;
+				break;
+			}
+			continue;
+		}
+
+		matched = (ch == (unsigned char)needle[0]) ? 1 : 0;
+		digitCount = 0;
+	}
+
+	fclose(file);
+	if (!found || storageLen < needleLen + 4)
+		return NULL;
+
+	memcpy(storage, needle, needleLen);
+	memcpy(storage + needleLen, digits, 3);
+	storage[needleLen + 3] = '\0';
+	return storage;
+}
+
 //---------------------------------------------------------------------------------
 // Purpose: called when the plugin is loaded, load the interface we need from the engine
 //---------------------------------------------------------------------------------
 bool CEmptyServerPlugin::Load(	CreateInterfaceFn interfaceFactory, CreateInterfaceFn gameServerFactory )
 {
-	gamedll = (IServerGameDLL*)gameServerFactory("ServerGameDLL012",NULL);
+	const char *gameDir = CommandLine()->ParmValue("-game", "hl2");
+	char serverPath[512];
+	char symbolStorage[32];
+	ServerBinaryPath(gameDir, serverPath, sizeof(serverPath));
+
+	const char *serverGameDll = ReadServerGameDllSymbol(serverPath, symbolStorage, sizeof(symbolStorage));
+	if (!serverGameDll)
+	{
+		serverGameDll = INTERFACEVERSION_SERVERGAMEDLL;
+		Warning("Tickrate_Enabler: ServerGameDLL symbol not found in %s. Using %s.\n", serverPath, serverGameDll);
+	}
+	else
+	{
+		Msg("Tickrate_Enabler: Found %s in %s.\n", serverGameDll, serverPath);
+	}
+
+	gamedll = (IServerGameDLL*)gameServerFactory(serverGameDll, NULL);
 	if(!gamedll)
 	{
-		Warning("Failed to get a pointer on ServerGameDLL.\n");
+		Warning("Failed to get a pointer on ServerGameDLL %s.\n", serverGameDll);
 		return false;
 	}
 

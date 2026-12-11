@@ -1,2 +1,8 @@
 *.o
 *.so
+
+build/
+build-linux/
+dist/
+hl2sdk-css/
+mms/
